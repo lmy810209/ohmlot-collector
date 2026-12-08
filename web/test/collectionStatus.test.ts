@@ -37,9 +37,17 @@ test("missingDates: never reports a date before the first or after the last", ()
   assert.ok(!r.includes("2026-09-25"));
 });
 
-// Sanity check against the real catalog (lib/data.ts reads ../data by default under `npm test`): as of this
-// commit, Sep 22 - Oct 6 is confirmed gap-free by directly counting data/prices/*.jsonl files, so this must
-// stay empty — if it isn't, either a real gap appeared (investigate before shipping) or the detector broke.
-test("missingDates: the real catalog's own snapshot record has no gaps right now", () => {
-  assert.deepEqual(missingDates(snapshotDates()), []);
+// Sanity check against the real catalog (lib/data.ts reads ../data by default under `npm test`). A gap can't
+// be repaired after the fact — a snapshot is an observation, and backfilling one would be inventing it — so
+// each gap is investigated once and recorded here with its cause. Any gap NOT on this list fails the test:
+// either a new day went uncollected (find out why, then add it) or the detector broke. This runs in the
+// daily workflow's site-data-check job, so a new gap turns the next day's run red.
+const KNOWN_GAPS: Record<string, string> = {
+  "2026-12-03":
+    "No daily-collect run started that UTC day: GitHub ran the 12-02 trigger 21h late (12-02 21:35 UTC), then the next one at 12-04 01:06 UTC. " +
+    "Led to the backup cron triggers in .github/workflows/daily.yml.",
+};
+
+test("missingDates: the real catalog's snapshot gaps are exactly the investigated, documented ones", () => {
+  assert.deepEqual(missingDates(snapshotDates()), Object.keys(KNOWN_GAPS).sort());
 });
