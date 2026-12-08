@@ -73,8 +73,44 @@ function classify(prev: PriceRow, curr: PriceRow, fieldIsNew: boolean): { observ
 }
 
 /**
- * @param prev Yesterday's rows — really "the most recent prior snapshot", found by the caller; may be `[]`
- *   on the very first run, in which case nothing is generated (there is nothing to compare against).
+ * The rows today is diffed against: the most recent prior snapshot in full, plus — for any product that
+ * snapshot doesn't contain because its source failed that day (or every source did, leaving an empty file) —
+ * that product's rows from the most recent earlier snapshot that does contain it.
+ *
+ * Without the fill-in, a one-day source failure silently swallowed every change that happened across it: the
+ * next day's rows found no prior row to compare with, hit generateEvents' "first time seen" skip, and the
+ * change was never recorded at all. The resulting event is still dated the day it was observed (`date`), the
+ * same as after a day with no snapshot at all — it says when the change was seen, not when it happened.
+ *
+ * Only products that matter today are filled in — those in today's rows, or whose URL appears in today's
+ * error log (so a source that failed yesterday and 404s today can still produce product_unpublished). A
+ * product dropped from the config long ago is never resurrected into the baseline.
+ *
+ * @param priorSnapshots Every prior day's rows, MOST RECENT FIRST. Each product is taken whole from a single
+ *   snapshot (never variants mixed across days), so variant_added/variant_removed stay a true set-compare.
+ */
+export function baselineRows(priorSnapshots: PriceRow[][], curr: PriceRow[], currErrors: string[]): PriceRow[] {
+  const [latest = [], ...older] = priorSnapshots;
+  const baseline = [...latest];
+  const covered = new Set(latest.map(productKey));
+  const currProducts = new Set(curr.map(productKey));
+  const wanted = (r: PriceRow) => currProducts.has(productKey(r)) || currErrors.some((e) => e.includes(r.url));
+  for (const rows of older) {
+    const foundHere = new Set<string>();
+    for (const r of rows) {
+      const k = productKey(r);
+      if (covered.has(k) || !wanted(r)) continue;
+      baseline.push(r);
+      foundHere.add(k);
+    }
+    for (const k of foundHere) covered.add(k); // after the whole day, so every variant of that day comes along
+  }
+  return baseline;
+}
+
+/**
+ * @param prev The baseline from baselineRows() — the most recent prior snapshot, gap-filled per product; may
+ *   be `[]` on the very first run, in which case nothing is generated (there is nothing to compare against).
  * @param curr Today's rows, already written to data/prices/<date>.jsonl.
  * @param date Today's date (goes on every generated event).
  * @param currErrors Today's per-source fetch/parse error strings, for product_unpublished's 404 check.

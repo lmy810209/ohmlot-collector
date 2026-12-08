@@ -1,6 +1,6 @@
 import sources from "../config/price-sources.json" with { type: "json" };
 import { parseRegexHtml, parseShopifyProduct, withUsMarket, type PriceRow, type PriceSource } from "./lib/parse.ts";
-import { generateEvents, type CollectorEvent } from "./events.ts";
+import { baselineRows, generateEvents, type CollectorEvent } from "./events.ts";
 import { appendLog, fetchText, listSnapshotDates, readJsonl, sleep, writeJsonl, writeText } from "./lib/io.ts";
 import { upsert } from "./lib/supabase.ts";
 
@@ -64,18 +64,20 @@ export async function collectPrices(date: string) {
   );
 
   // context/task-events.md §5: diff against the most recent *existing* prior snapshot (not strictly
-  // "yesterday" — a gap day must not stop the next run from comparing against the last real data), and
-  // reconcile rather than blind-append so re-running collect:prices for the same date is idempotent.
+  // "yesterday" — a gap day must not stop the next run from comparing against the last real data), gap-filled
+  // per product when a source failed on that day (baselineRows), and reconcile rather than blind-append so
+  // re-running collect:prices for the same date is idempotent.
   const newEvents = await appendEvents(date, rows, errors);
 
   return { count: rows.length, errors, events: newEvents };
 }
 
 async function appendEvents(date: string, todayRows: PriceRow[], todayErrors: string[]): Promise<CollectorEvent[]> {
-  const dates = (await listSnapshotDates(PRICES_DIR)).filter((d) => d < date);
-  const prevDate = dates.at(-1);
-  const prevRows = prevDate ? await readJsonl<PriceRow>(`${PRICES_DIR}/${prevDate}.jsonl`) : [];
-  const newEvents = generateEvents(prevRows, todayRows, date, todayErrors);
+  // Every prior snapshot, most recent first. ~30 KB a day, so reading them all stays trivial for years and
+  // keeps the fill-in correct however long a source has been failing.
+  const dates = (await listSnapshotDates(PRICES_DIR)).filter((d) => d < date).reverse();
+  const prior = await Promise.all(dates.map((d) => readJsonl<PriceRow>(`${PRICES_DIR}/${d}.jsonl`)));
+  const newEvents = generateEvents(baselineRows(prior, todayRows, todayErrors), todayRows, date, todayErrors);
 
   const existing = await readJsonl<CollectorEvent>(EVENTS_PATH);
   const merged = [...existing.filter((e) => e.date !== date), ...newEvents];
