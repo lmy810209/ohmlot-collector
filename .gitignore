@@ -1,5 +1,7 @@
 node_modules
 .env
 supabase/.temp
+# Playwright MCP writes snapshots/screenshots here during visual checks (CLAUDE.md) — never for the public repo
+.playwright-mcp/
 
 context/private/

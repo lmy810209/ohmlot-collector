@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { generateEvents } from "../src/events.ts";
+import { baselineRows, generateEvents } from "../src/events.ts";
 import type { PriceRow } from "../src/lib/parse.ts";
 
 // A minimal, fully-populated row — every test tweaks only the fields it cares about, so a forgotten field
@@ -173,4 +173,55 @@ test("a product still present today (even with 0 rows for one variant) does not 
   const prev = [row({ variant: "G1" }), row({ variant: "G1 Pro" })];
   const curr = [row({ variant: "G1" })]; // G1 Pro variant vanished, but the product URL itself is still live
   assert.deepEqual(generateEvents(prev, curr, "2026-09-24", [`${prev[0].url}: HTTP 404 ${prev[0].url}`]), []);
+});
+
+// ---------- baselineRows: a one-day source failure must not swallow the changes across it ----------
+
+const LOONA = "https://us.keyirobot.com/products/petbot";
+const loona = (overrides: Partial<PriceRow>) => row({ model_id: "keyi-loona", seller: "keyi-official", variant: "Premium", variant_id: 7, url: LOONA, ...overrides });
+
+test("baselineRows: a source that failed yesterday is compared against its last real snapshot, not skipped", () => {
+  const day1 = [row({}), loona({ price_usd: 404 })];
+  const day2 = [row({})]; // KEYi failed on day 2 — no rows for it at all
+  const day3 = [row({}), loona({ price_usd: 429 })];
+  const events = generateEvents(baselineRows([day2, day1], day3, []), day3, "2026-12-05", []);
+  assert.deepEqual(events, [
+    { date: "2026-12-05", type: "price_changed", model_id: "keyi-loona", seller: "keyi-official", variant: "Premium", from: 404, to: 429, source_url: LOONA, observation_change: false, reason: null },
+  ]);
+  // The pre-fix behavior, kept here so the regression is visible: diffing against day 2 alone loses it.
+  assert.deepEqual(generateEvents(day2, day3, "2026-12-05", []), []);
+});
+
+test("baselineRows: an all-sources-failed day (empty snapshot file) doesn't blind the next day's diff", () => {
+  const day1 = [row({ price_usd: 13500 })];
+  const day3 = [row({ price_usd: 15900 })];
+  const events = generateEvents(baselineRows([[], day1], day3, []), day3, "2026-12-05", []);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].type, "price_changed");
+  assert.deepEqual([events[0].from, events[0].to], [13500, 15900]);
+});
+
+test("baselineRows: the most recent snapshot that has a product wins, whole — variants never mixed across days", () => {
+  const day1 = [row({ variant: "G1", variant_id: 1 }), row({ variant: "G1 Pro", variant_id: 2 })];
+  const day2 = [row({ variant: "G1", variant_id: 1 })]; // G1 Pro already gone on day 2
+  const base = baselineRows([day2, day1], [row({ variant: "G1", variant_id: 1 })], []);
+  assert.deepEqual(base, day2, "day 1's G1 Pro must not leak back in and re-fire variant_removed");
+});
+
+test("baselineRows: a product absent from today's rows and errors is never resurrected from old snapshots", () => {
+  const day1 = [row({}), loona({})];
+  const day2 = [row({})];
+  assert.deepEqual(baselineRows([day2, day1], [row({})], []), day2);
+});
+
+test("baselineRows: failed yesterday + HTTP 404 today still produces product_unpublished", () => {
+  const day1 = [row({}), loona({})];
+  const day2 = [row({})];
+  const errors = [`${LOONA}.js: HTTP 404 ${LOONA}.js?country=US`];
+  const events = generateEvents(baselineRows([day2, day1], day2, errors), day2, "2026-12-05", errors);
+  assert.deepEqual(events.map((e) => [e.type, e.model_id]), [["product_unpublished", "keyi-loona"]]);
+});
+
+test("baselineRows: no prior snapshots at all -> empty baseline", () => {
+  assert.deepEqual(baselineRows([], [row({})], []), []);
 });
